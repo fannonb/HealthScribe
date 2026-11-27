@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { mediaTools, processRecording, wave, youtubeUrl } from './lib/audio.js';
 import { createDocx } from './lib/docx.js';
 import { RequestError, readJson, sendJson } from './lib/http.js';
@@ -17,9 +18,15 @@ const appFiles = {
   '/capture.js': ['capture.js', 'text/javascript'],
   '/evaluation.js': ['evaluation.js', 'text/javascript'],
   '/sample.js': ['sample.js', 'text/javascript'],
+  '/upload.js': ['upload.js', 'text/javascript'],
   '/icons.svg': ['icons.svg', 'image/svg+xml'],
 };
 const siteHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
+// On Vercel the app runs as one serverless function behind the project's own domain. The key
+// comes from the project's environment variables, and long or large audio jobs have limits.
+const onVercel = Boolean(process.env.VERCEL);
+const speakerLimitMinutes = onVercel ? Number(process.env.SPEAKER_LIMIT_MINUTES || 12) : 120;
+const maxSpeakerUpload = 4_300_000;
 let key = process.env.OPENAI_API_KEY?.trim() || '';
 let recordingInProgress = false;
 const tools = mediaTools();
@@ -195,6 +202,7 @@ async function recorded(request, response, signal, isYoutube, withSpeakers) {
   if (recordingInProgress) throw new RequestError(409, 'Another recording is processing. Wait for it to finish or cancel it.');
   recordingInProgress = true;
   try {
+    if (!(await tools).recordings) return await recordedWithoutTools(request, response, signal, apiKey, isYoutube, withSpeakers);
     const source = isYoutube ? { url: youtubeUrl((await readJson(request, 10_000)).url) } : { request };
     response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
     const send = event => {
@@ -213,7 +221,40 @@ async function recorded(request, response, signal, isYoutube, withSpeakers) {
   }
 }
 
-const server = createServer(async (request, response) => {
+// Without FFmpeg (as on Vercel), only a browser recording with speaker labeling comes here. The
+// browser already recorded compact WebM audio, which goes to OpenAI unchanged. Uploads without
+// speaker labels are converted and sent in pieces by the browser instead.
+async function recordedWithoutTools(request, response, signal, apiKey, isYoutube, withSpeakers) {
+  if (isYoutube) throw new RequestError(501, 'YouTube import is not available on this server. Upload the audio instead.');
+  if (!withSpeakers) throw new RequestError(501, 'Reload the page. This server needs recordings sent in pieces from the browser.');
+  const seconds = Number(new URL(request.url, 'http://local').searchParams.get('seconds'));
+  if (Number.isFinite(seconds) && seconds > speakerLimitMinutes * 60 + 30) {
+    throw new RequestError(413, `Speaker labeling from audio is limited to ${speakerLimitMinutes} minutes on this server.`);
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxSpeakerUpload) {
+      request.resume();
+      throw new RequestError(413, 'This recording is too large for speaker labeling on this server. Record a shorter session.');
+    }
+    chunks.push(chunk);
+  }
+  if (!size) throw new RequestError(400, 'No microphone audio was captured.');
+  response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+  const send = event => {
+    if (!signal.aborted) response.write(JSON.stringify(event) + '\n');
+  };
+  const minutes = Number.isFinite(seconds) ? Math.max(1, Math.ceil(seconds / 180)) : 0;
+  send({ status: 'Transcribing and separating speakers…' + (minutes ? ` This usually takes about ${minutes} minute${minutes === 1 ? '' : 's'}.` : '') + ' Keep this page open.' });
+  const result = await transcribeWithSpeakers(apiKey, Buffer.concat(chunks), diarizationModel, signal, seconds);
+  send({ done: true, transcript: labeledTranscript(result) });
+  response.end();
+}
+
+// Handles every request. Exported for Vercel (api/index.js); started as a local server below.
+export async function handler(request, response) {
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -225,9 +266,10 @@ const server = createServer(async (request, response) => {
   });
   const signal = controller.signal;
   try {
-    if (!siteHosts.has(request.headers.host)) throw new RequestError(403, 'Open this app on localhost.');
+    if (!onVercel && !siteHosts.has(request.headers.host)) throw new RequestError(403, 'Open this app on localhost.');
     const origin = request.headers.origin;
-    if ((origin && origin !== `http://${request.headers.host}`) || request.headers['sec-fetch-site'] === 'cross-site') {
+    const scheme = onVercel ? String(request.headers['x-forwarded-proto'] || 'https').split(',')[0] : 'http';
+    if ((origin && origin !== `${scheme}://${request.headers.host}`) || request.headers['sec-fetch-site'] === 'cross-site') {
       throw new RequestError(403, 'This app accepts requests from its own address.');
     }
     const { pathname, searchParams } = new URL(request.url, `http://${request.headers.host}`);
@@ -238,12 +280,15 @@ const server = createServer(async (request, response) => {
       return response.end(data);
     }
     if (request.method === 'GET' && pathname === '/api/status') {
-      return sendJson(response, 200, { keyConfigured: Boolean(key), transcriptionModel, noteModel,
-        audioSpeakerMode: audioSpeakerModeAvailable(), speakerSuggestions: true, tools: await tools });
+      return sendJson(response, 200, { keyConfigured: Boolean(key), transcriptionModel, noteModel, hosted: onVercel,
+        audioSpeakerMode: audioSpeakerModeAvailable(), speakerSuggestions: true, speakerLimitMinutes, tools: await tools });
     }
     if (request.method !== 'POST') throw new RequestError(404, 'Page not found.');
     if (request.headers['x-health-scribe'] !== '1') throw new RequestError(403, 'Open the Health Scribe workspace to continue.');
     if (pathname === '/api/key') {
+      if (onVercel) {
+        throw new RequestError(400, 'On Vercel, add OPENAI_API_KEY under Project Settings, Environment Variables, then redeploy.');
+      }
       const submitted = value(await readJson(request, 4000), 'key', 500);
       if (!/^sk-[A-Za-z0-9_-]{12,}$/.test(submitted)) throw new RequestError(400, 'Enter a valid-looking OpenAI API key.');
       key = submitted;
@@ -255,7 +300,8 @@ const server = createServer(async (request, response) => {
       if (!Number.isInteger(rate) || rate < 8000 || rate > 96000) {
         throw new RequestError(400, 'The microphone sample rate is unsupported.');
       }
-      const pcm = await readPcm(request, rate * 2 * 16);
+      // Live segments are 12 seconds; uploads converted in the browser arrive as 60-second pieces.
+      const pcm = await readPcm(request, rate * 2 * 75);
       const transcript = await transcribe(apiKey, wave(pcm, rate), 'microphone.wav', signal);
       return sendJson(response, 200, { transcript });
     }
@@ -296,6 +342,8 @@ const server = createServer(async (request, response) => {
     if (response.headersSent) return response.end(JSON.stringify({ error: message }) + '\n');
     sendJson(response, error.status || 500, { error: message });
   }
-});
+}
 
-server.listen(port, '127.0.0.1', () => console.log(`Health Scribe is available at http://localhost:${port}`));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  createServer(handler).listen(port, '127.0.0.1', () => console.log(`Health Scribe is available at http://localhost:${port}`));
+}

@@ -10,6 +10,26 @@ Health Scribe is a single-user local app for turning a microphone session, audio
 
 Set `PORT` in `.env` if the default is in use. Optional `FFMPEG_PATH`, `FFPROBE_PATH`, and `YTDLP_PATH` settings accept full paths to those executables.
 
+## Deploy on Vercel
+
+The repository deploys to Vercel as is. Vercel serves the pages in `public/` and runs every `/api/*` request through one serverless function (`api/[...path].js`), which reuses the local server's code. Settings are in `vercel.json`. There is no build step and there are no dependencies.
+
+1. In Vercel, select **Add New › Project**, import this GitHub repository, and leave the framework preset as **Other**.
+2. Before deploying, open **Environment Variables** and add `OPENAI_API_KEY` with your key. Optionally add `OPENAI_NOTE_MODEL` (default `gpt-5.5`) and `SPEAKER_LIMIT_MINUTES` (default 12). Then select **Deploy**. If you add or change a variable later, redeploy for it to take effect.
+3. Open the deployment URL in Edge or Chrome.
+
+Differences from running locally:
+
+| Feature | On Vercel |
+|---|---|
+| Live recording, drafting, Word export | Same as local. |
+| Uploads | The browser decodes the file and sends it in one-minute pieces, because Vercel limits requests to 4.5 MB and has no FFmpeg. Very long files need a computer with plenty of memory. |
+| Speaker labeling from audio | Live recordings only, stopped automatically at 12 minutes. A function may run for at most 300 seconds on the Hobby plan, and labeling takes about a third of the recording's length. On a Pro plan, raise `maxDuration` in `vercel.json` to 800 and `SPEAKER_LIMIT_MINUTES` to 25. For uploads, use **Suggest roles from text**. |
+| YouTube import | Not available, because Vercel has no `yt-dlp`. |
+| API key | Read from the `OPENAI_API_KEY` environment variable; the Settings dialog can't change it. |
+
+The deployment has no sign-in. Anyone who has the URL can use it and spend your OpenAI credit, so set a monthly budget on the OpenAI project that owns the key.
+
 ## Session workflow
 
 1. Choose **Live**, **Upload**, or **YouTube** and confirm permission to process the source. Standard live capture sends roughly 12-second audio segments and displays text as it arrives. Select **Label speakers from audio** for voice-based speaker groups. This option sends one recording so the speaker identifiers are consistent. For a live microphone session in this mode, the transcript and labels appear after you stop. Uploads support MP3, WAV, M4A, FLAC, WebM, and other common formats, up to 250 MB and two hours. Use a completed YouTube video you have permission to download. Upload its audio if YouTube blocks import.
@@ -22,5 +42,5 @@ Set `PORT` in `.env` if the default is in use. Optional `FFMPEG_PATH`, `FFPROBE_
 ## Costs and data handling
 
 - `gpt-transcribe` costs **$0.0045 per audio minute**, or about **$0.27 for 60 minutes**. Audio-based speaker labeling uses `gpt-4o-transcribe-diarize` at its separate audio-token rate. OpenAI schedules that model to shut down on **February 26, 2027**. Manual labels and text-based suggestions remain available. Suggestions and drafting use the token-billed `OPENAI_NOTE_MODEL`, which defaults to `gpt-5.5`. A typical evaluation takes about one minute to draft. Set `OPENAI_NOTE_MODEL=gpt-5-mini` in `.env` for a cheaper but noticeably weaker draft. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing) · [Transcribe Diarize pricing](https://developers.openai.com/api/docs/models/gpt-4o-transcribe-diarize) · [Model deprecations](https://developers.openai.com/api/docs/deprecations)
-- The server binds to loopback. The page keeps the transcript, draft, and form fields in memory. Uploads and YouTube audio use temporary files during processing, which the server removes on normal completion, failure, or cancellation. Downloaded Word and Markdown files remain wherever you save them.
+- Run locally, the server binds to loopback. The page keeps the transcript, draft, and form fields in memory. Uploads and YouTube audio use temporary files during processing, which the server removes on normal completion, failure, or cancellation. Downloaded Word and Markdown files remain wherever you save them.
 - Audio and draft evidence go to OpenAI. Date of birth and patient ID fields are used locally for exports. Any identifiers spoken in the recording or included in the transcript are part of the submitted evidence. Use synthetic or de-identified sessions until your organization has approved the data flow, including API project settings, retention, and any applicable agreements. [OpenAI API data controls](https://developers.openai.com/api/docs/guides/your-data)

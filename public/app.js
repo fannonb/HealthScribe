@@ -1,6 +1,7 @@
 import { applySpeakerRoles, detectedSpeakers, evaluationRows, hasSpeakerLabels, markdown, scoreLabel, sections } from './evaluation.js';
 import { microphone, microphoneForSpeakers } from './live.js';
 import { sample } from './sample.js';
+import { transcribeInPieces } from './upload.js';
 
 const byId = id => document.getElementById(id);
 const transcript = byId('transcript');
@@ -35,7 +36,8 @@ const modes = {
 const state = {
   mode: 'live', output: 'transcript', file: null, live: null, sourceJob: null, draftJob: null,
   captureState: '', failedAudio: 0, configured: false, note: null, revision: 0, draftedRevision: 0,
-  audioSpeakerMode: false, speakerSuggestions: false, recordingBlob: null, suggestionJob: null, speakerLabels: false,
+  audioSpeakerMode: false, serverAudio: true, hosted: false, speakerLimitMinutes: 120, recordedSeconds: 0,
+  speakerSuggestions: false, recordingBlob: null, suggestionJob: null, speakerLabels: false,
 };
 
 function status(id, message = '', error = false) {
@@ -57,10 +59,14 @@ function sync() {
   const suggesting = Boolean(state.suggestionJob);
   for (const tab of sourceTabs) tab.disabled = busy;
   consent.disabled = busy || suggesting || Boolean(state.draftJob);
-  audioSpeakers.disabled = busy || !state.audioSpeakerMode;
-  if (!busy && !state.audioSpeakerMode) audioSpeakers.checked = false;
-  byId('audio-speaker-info').textContent = state.audioSpeakerMode
-    ? 'Uses separate OpenAI audio-token pricing.' + (state.mode === 'live' ? ' Labels appear after you stop recording.' : '')
+  // Without FFmpeg on the server (as on Vercel), speaker labeling from audio works for live recordings only.
+  const speakerMode = state.audioSpeakerMode && (state.serverAudio || state.mode === 'live');
+  audioSpeakers.disabled = busy || !speakerMode;
+  if (!busy && !speakerMode) audioSpeakers.checked = false;
+  const limit = state.hosted ? ` Up to ${state.speakerLimitMinutes} minutes on this server.` : '';
+  byId('audio-speaker-info').textContent = speakerMode
+    ? 'Uses separate OpenAI audio-token pricing.' + (state.mode === 'live' ? ' Labels appear after you stop recording.' + limit : '')
+    : state.audioSpeakerMode ? 'Available for live recordings on this server. For uploads, use Suggest roles from text after transcribing.'
     : 'Audio speaker mode unavailable. You can still edit roles in the transcript.';
   byId('price-model').textContent = audioSpeakers.checked ? 'gpt-4o-transcribe-diarize' : 'gpt-transcribe';
   byId('price-rate').textContent = audioSpeakers.checked ? 'Audio-token pricing' : '$0.0045 / minute';
@@ -192,7 +198,8 @@ async function request(path, options = {}) {
   });
   if (!response.ok) {
     const failure = await response.json().catch(() => null);
-    throw new Error(failure?.error || 'The local server could not complete the request.');
+    throw new Error(failure?.error || (response.status === 413 ? 'This request is too large for the server.'
+      : `The server could not complete the request (error ${response.status}).`));
   }
   return response;
 }
@@ -286,14 +293,26 @@ async function appStatus() {
   try {
     const info = await (await request('/api/status')).json();
     state.configured = info.keyConfigured;
-    state.audioSpeakerMode = Boolean(info.audioSpeakerMode && info.tools.recordings);
+    state.serverAudio = info.tools.recordings;
+    state.hosted = info.hosted === true;
+    state.speakerLimitMinutes = info.speakerLimitMinutes ?? 120;
+    state.audioSpeakerMode = Boolean(info.audioSpeakerMode);
+    byId('tab-youtube').hidden = !info.tools.youtube;
+    if (state.hosted) {
+      byId('api-key').disabled = true;
+      byId('api-key').placeholder = 'Set in Vercel';
+      byId('key-form').querySelector('button[type=submit]').hidden = true;
+      byId('key-form').querySelector('p').textContent = state.configured
+        ? 'The key comes from the OPENAI_API_KEY environment variable in Vercel.'
+        : 'Add OPENAI_API_KEY under Project Settings, Environment Variables in Vercel, then redeploy.';
+    }
     state.speakerSuggestions = info.speakerSuggestions === true;
     byId('connection-text').textContent = state.configured ? 'OpenAI key configured' : 'Connect OpenAI';
     byId('connection').classList.toggle('connected', state.configured);
     byId('settings-tools').textContent = [
       `Draft model ${info.noteModel}`,
-      info.tools.recordings ? 'FFmpeg available' : 'FFmpeg needed for recordings',
-      info.tools.youtube ? 'YouTube importer available' : 'yt-dlp needed for YouTube',
+      info.tools.recordings ? 'FFmpeg available' : 'Uploads converted in the browser',
+      info.tools.youtube ? 'YouTube importer available' : 'YouTube import unavailable',
     ].join(' · ');
   } catch {
     byId('connection-text').textContent = 'Local server unavailable';
@@ -316,7 +335,7 @@ function requirePermission(area) {
   }
   if (!state.configured) {
     openSettings();
-    status('key-status', 'Enter your OpenAI API key to continue.');
+    status('key-status', state.hosted ? 'This server has no OpenAI key yet.' : 'Enter your OpenAI API key to continue.');
     return false;
   }
   return true;
@@ -394,7 +413,9 @@ async function startSpeakerRecording() {
   try {
     const recorder = await microphoneForSpeakers({
       level: drawLevel,
+      limitSeconds: state.speakerLimitMinutes * 60,
       update(seconds) {
+        state.recordedSeconds = seconds;
         byId('live-caption').textContent = elapsedTime(seconds) + ' recorded · speakers labeled after stopping';
       },
       stopped(audio, failure) {
@@ -475,14 +496,53 @@ async function retryLive() {
   sync();
 }
 
+async function transcribeUpload() {
+  const controller = new AbortController();
+  state.sourceJob = controller;
+  sync();
+  status('source-status', 'Reading the recording in the browser…');
+  let replaced = false;
+  try {
+    const text = await transcribeInPieces(state.file, {
+      signal: controller.signal,
+      async send(samples, rate, signal) {
+        const response = await request('/api/live?rate=' + rate, { bytes: samples, signal, permission: true });
+        return (await response.json()).transcript;
+      },
+      progress(done, total, text) {
+        status('source-status', `Transcribed ${done} of ${total} minute${total === 1 ? '' : 's'}…`);
+        if (!text) return;
+        if (!replaced) {
+          resetOutput();
+          replaced = true;
+        }
+        showTranscript(text, true);
+      },
+    });
+    if (text && !replaced) {
+      resetOutput();
+      replaced = true;
+    }
+    if (text) showTranscript(text, true);
+    status('source-status', text ? 'Transcription complete.' : 'No speech was transcribed.', !text);
+  } catch (error) {
+    const message = error.name === 'AbortError' ? 'Transcription cancelled.' : error.message;
+    status('source-status', message + (replaced ? ' Partial transcript available for review.' : ''), error.name !== 'AbortError');
+  } finally {
+    state.sourceJob = null;
+    sync();
+  }
+}
+
 async function processRecording(capturedAudio = null) {
+  if (!capturedAudio && state.mode === 'upload' && !state.serverAudio) return transcribeUpload();
   const controller = new AbortController();
   state.sourceJob = controller;
   const withSpeakers = audioSpeakers.checked;
-  const query = withSpeakers ? '?speakers=audio' : '';
+  const query = withSpeakers ? '?speakers=audio' + (capturedAudio ? '&seconds=' + Math.round(state.recordedSeconds) : '') : '';
   sync();
   let replaced = false;
-  status('source-status', 'Sending source to the local server…');
+  status('source-status', 'Sending the recording to the server…');
   try {
     const response = await (capturedAudio || state.mode === 'upload'
       ? request('/api/recording' + query, { bytes: capturedAudio ?? state.file, signal: controller.signal, permission: true })

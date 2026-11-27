@@ -30,7 +30,7 @@ function levelMeter(stream, level) {
   };
 }
 
-export async function microphoneForSpeakers({ update, stopped, level }) {
+export async function microphoneForSpeakers({ update, stopped, level, limitSeconds = maxSeconds }) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder?.isTypeSupported('audio/webm;codecs=opus')) {
     throw new Error('Audio speaker mode needs microphone recording support in Edge or Chrome.');
   }
@@ -42,7 +42,7 @@ export async function microphoneForSpeakers({ update, stopped, level }) {
   };
   let recorder;
   try {
-    recorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 48_000 });
+    recorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 24_000 });
     recorder.start(1000);
   } catch (error) {
     release();
@@ -57,7 +57,7 @@ export async function microphoneForSpeakers({ update, stopped, level }) {
   const timer = setInterval(() => {
     const seconds = (performance.now() - startedAt) / 1000;
     update(seconds);
-    if (seconds >= maxSeconds) stop();
+    if (seconds >= Math.min(maxSeconds, limitSeconds)) stop();
   }, 250);
   recorder.addEventListener('dataavailable', event => {
     if (!disposed && event.data.size) chunks.push(event.data);
