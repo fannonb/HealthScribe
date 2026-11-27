@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f3ed">
+  <title>Health Scribe</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="/">
+      <svg class="brand-mark"><use href="/icons.svg#nib"></use></svg>
+      <span>Health Scribe<small>Psychiatric evaluations</small></span>
+    </a>
+    <nav aria-label="Workspace">
+      <button class="nav-item current" id="new-session"><svg><use href="/icons.svg#page-plus"></use></svg>New session</button>
+      <button class="nav-item" id="open-template"><svg><use href="/icons.svg#clipboard"></use></svg>Evaluation template</button>
+      <button class="nav-item" id="open-settings"><svg><use href="/icons.svg#sliders"></use></svg>Settings</button>
+    </nav>
+    <div class="sidebar-bottom">
+      <p class="privacy"><svg><use href="/icons.svg#lock"></use></svg><span>Runs on this computer. Sessions clear when you close the page.</span></p>
+      <button class="sample-link" id="load-sample">Open a sample session <svg><use href="/icons.svg#arrow"></use></svg></button>
+    </div>
+  </aside>
+  <div class="main-shell">
+    <header class="topbar">
+      <button class="icon-button menu-button" id="menu-button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><svg><use href="/icons.svg#menu"></use></svg></button>
+      <span class="topbar-title">Health Scribe</span>
+    </header>
+    <main>
+      <header class="page-head">
+        <div class="page-intro">
+          <p class="dateline" id="today"></p>
+          <h1 id="page-title">New evaluation</h1>
+          <p>Record or upload the interview, check the transcript, then draft the DSHS psychiatric evaluation for your review and signature.</p>
+        </div>
+        <div class="page-aside">
+          <button class="connection" id="connection"><span></span><span id="connection-text">Checking OpenAI</span></button>
+          <ol class="steps" id="steps" aria-label="Progress">
+            <li data-step="capture"><i>1</i><span>Capture</span></li>
+            <li data-step="transcript"><i>2</i><span>Transcript</span></li>
+            <li data-step="evaluation"><i>3</i><span>Evaluation</span></li>
+            <li data-step="export"><i>4</i><span>Export</span></li>
+          </ol>
+        </div>
+      </header>
+      <div class="workspace-grid">
+        <div class="session-column">
+          <section class="card source-card" aria-labelledby="source-heading">
+            <div class="card-heading"><span class="step-no" aria-hidden="true">1</span><div><h2 id="source-heading">Capture the session</h2><p>Record live, upload a recording, or import a video.</p></div></div>
+            <div class="modes" role="tablist" aria-label="Session source">
+              <button type="button" role="tab" id="tab-live" aria-selected="true" aria-controls="mode-live" data-mode="live"><svg><use href="/icons.svg#mic"></use></svg>Live</button>
+              <button type="button" role="tab" id="tab-upload" aria-selected="false" aria-controls="mode-upload" data-mode="upload" tabindex="-1"><svg><use href="/icons.svg#upload"></use></svg>Upload</button>
+              <button type="button" role="tab" id="tab-youtube" aria-selected="false" aria-controls="mode-youtube" data-mode="youtube" tabindex="-1"><svg><use href="/icons.svg#video"></use></svg>Video link</button>
+            </div>
+            <div id="mode-live" class="mode-panel live-panel" role="tabpanel" aria-labelledby="tab-live">
+              <div class="meter" id="live-meter" aria-hidden="true"></div>
+              <div class="live-text">
+                <span class="mic-dot"><svg><use href="/icons.svg#mic"></use></svg></span>
+                <div><strong id="live-title">Microphone ready</strong><p id="live-caption">Transcription appears as you record.</p></div>
+              </div>
+            </div>
+            <div id="mode-upload" class="mode-panel" role="tabpanel" aria-labelledby="tab-upload" hidden>
+              <label class="dropzone" id="dropzone" for="file-input"><svg><use href="/icons.svg#upload"></use></svg><strong id="file-label">Choose or drop a recording</strong><span>MP3, WAV, M4A, WebM and other audio, up to 250 MB</span></label>
+              <input class="file-input" id="file-input" type="file" accept="audio/*,video/mp4,video/webm,.flac,.m4a,.mpga">
+            </div>
+            <div id="mode-youtube" class="mode-panel youtube-panel" role="tabpanel" aria-labelledby="tab-youtube" hidden>
+              <label for="youtube-url">YouTube video link</label>
+              <input id="youtube-url" type="url" maxlength="2048" placeholder="https://www.youtube.com/watch?v=…">
+              <p>Use a completed video you have permission to download.</p>
+            </div>
+            <div class="options">
+              <label class="check speaker-mode" id="speaker-mode"><input type="checkbox" id="audio-speakers"><span><strong>Label speakers from audio</strong><small id="audio-speaker-info">Uses OpenAI’s separate audio-token pricing.</small></span></label>
+              <label class="check"><input type="checkbox" id="consent"><span>I have permission to use this source and send it to OpenAI.</span></label>
+            </div>
+            <div id="source-status" class="source-status" role="status" hidden></div>
+            <div class="source-actions">
+              <button class="button primary" id="capture-button"><svg><use href="/icons.svg#mic"></use></svg><span>Start recording</span></button>
+              <button class="button secondary" id="retry-live" hidden>Retry missing audio</button>
+              <button class="button secondary" id="retry-captured" hidden>Transcribe captured audio</button>
+            </div>
+            <p class="pricing"><span id="price-model">gpt-transcribe</span><span id="price-rate">$0.0045 / minute</span></p>
+          </section>
+          <details class="card details-card" id="details">
+            <summary><svg class="summary-icon"><use href="/icons.svg#person"></use></svg><span><strong>Patient details</strong><small>Name, dates, and gender for the evaluation header</small></span><svg class="summary-arrow"><use href="/icons.svg#chevron"></use></svg></summary>
+            <div class="details-form">
+              <label>Patient name<input id="patient-name" maxlength="150" autocomplete="off"></label>
+              <label>Patient ID<input id="patient-id" maxlength="150" autocomplete="off"></label>
+              <label>Date of birth<input id="patient-birth" type="date"></label>
+              <label>Evaluation date<input id="patient-date" type="date"></label>
+              <label>Gender<select id="patient-gender"><option value="">Not specified</option><option value="male">Male</option><option value="female">Female</option><option value="non-binary">Non-binary</option></select></label>
+              <fieldset><legend>Beck scores · estimated by the draft, replace with administered scores</legend>
+                <label>Depression<input id="score-depression" type="number" min="0" max="63" step="1" placeholder="0–63"></label>
+                <label>Anxiety<input id="score-anxiety" type="number" min="0" max="63" step="1" placeholder="0–63"></label>
+              </fieldset>
+              <label class="full-field">Clinician observations and plan<textarea id="clinician-notes" rows="3" maxlength="12000" placeholder="Appearance for in-person visits, other observations, documented diagnoses, or plans"></textarea></label>
+            </div>
+          </details>
+        </div>
+        <section class="card review-card" aria-labelledby="review-heading">
+          <div class="card-heading review-heading"><span class="step-no" aria-hidden="true">2</span><div><h2 id="review-heading">Transcript and evaluation</h2><p>Check who said what, then draft the evaluation.</p></div></div>
+          <div class="output-tabs" role="tablist" aria-label="Session output">
+            <button type="button" role="tab" id="tab-transcript" aria-selected="true" aria-controls="panel-transcript" data-output="transcript"><svg><use href="/icons.svg#speech"></use></svg>Transcript</button>
+            <button type="button" role="tab" id="tab-evaluation" aria-selected="false" aria-controls="panel-evaluation" tabindex="-1" data-output="evaluation"><svg><use href="/icons.svg#clipboard"></use></svg>DSHS evaluation</button>
+          </div>
+          <div id="panel-transcript" class="output-panel" role="tabpanel" aria-labelledby="tab-transcript">
+            <div class="empty ruled" id="transcript-empty">
+              <h3>Nothing transcribed yet</h3>
+              <p>Start a recording or add a source, and the conversation will appear here as you go.</p>
+              <button class="text-button" id="paste-button"><svg><use href="/icons.svg#paste"></use></svg>Paste a transcript instead</button>
+            </div>
+            <details id="speaker-tools" class="speaker-tools" hidden>
+              <summary>Speaker labels</summary>
+              <p>You can edit any turn directly in the transcript. Start it with a label such as <strong>Patient:</strong> or <strong>Clinician:</strong></p>
+              <form id="speaker-roles" hidden>
+                <p>Assign a role to each identified voice. Review individual turns if a label is uncertain.</p>
+                <div id="speaker-role-fields"></div>
+                <button class="button secondary" type="submit">Apply speaker roles</button>
+              </form>
+              <button class="button secondary" id="suggest-speakers">Suggest roles from text</button>
+              <small id="speaker-suggestion-hint">Uses the draft model and is billed separately by tokens. Check the suggested roles against the audio.</small>
+            </details>
+            <label class="sr-only" for="transcript">Session transcript</label>
+            <textarea id="transcript" class="transcript" placeholder="Paste or type the transcript here…" spellcheck="false" maxlength="250000" hidden></textarea>
+          </div>
+          <div id="panel-evaluation" class="output-panel" role="tabpanel" aria-labelledby="tab-evaluation" hidden>
+            <div class="empty ruled" id="evaluation-empty"><h3>No draft yet</h3><p>Once the transcript reads correctly, draft the evaluation and it will open here for editing.</p></div>
+            <div id="evaluation-editor" hidden></div>
+          </div>
+          <div id="review-status" class="review-status" role="status" hidden></div>
+          <div id="stale-status" class="review-status" role="status" hidden></div>
+          <div class="review-actions">
+            <button class="button primary" id="generate-button" disabled><svg><use href="/icons.svg#pen"></use></svg><span>Draft evaluation</span></button>
+            <button class="button secondary" id="cancel-draft" hidden>Cancel draft</button>
+            <button class="button secondary" id="transcript-word" hidden><svg><use href="/icons.svg#download"></use></svg>Transcript (.docx)</button>
+            <button class="button secondary" id="copy-transcript" hidden>Copy</button>
+          </div>
+          <div class="export-actions" id="export-actions" hidden>
+            <label class="check"><input type="checkbox" id="reviewed"><span>I reviewed the evaluation, including the patient’s quotations and the findings.</span></label>
+            <div class="export-buttons">
+              <button class="button primary" id="export-word" disabled><svg><use href="/icons.svg#download"></use></svg>Download evaluation (.docx)</button>
+              <button class="button secondary" id="export-markdown" disabled>Export Markdown</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="settings-dialog" aria-labelledby="settings-heading">
+    <div class="dialog-heading"><h2 id="settings-heading">OpenAI settings</h2><button class="icon-button" data-close aria-label="Close settings"><svg><use href="/icons.svg#close"></use></svg></button></div>
+    <form id="key-form">
+      <label for="api-key">OpenAI API key</label>
+      <input id="api-key" type="password" placeholder="sk-…" autocomplete="off" required maxlength="500">
+      <p>The key is held by the local server until it stops. You can also configure it in the app’s .env file.</p>
+      <p>Audio and draft requests go to OpenAI. Use synthetic or de-identified content until your organization has approved the setup for patient recordings.</p>
+      <p>Draft generation is billed separately from transcription.</p>
+      <div class="dialog-meta" id="settings-tools"></div>
+      <p id="key-status" role="status" hidden></p>
+      <button class="button primary" type="submit">Save key</button>
+    </form>
+  </dialog>
+  <dialog id="template-dialog" aria-labelledby="template-heading">
+    <div class="dialog-heading"><h2 id="template-heading">DSHS Psychiatric Evaluation</h2><button class="icon-button" data-close aria-label="Close template"><svg><use href="/icons.svg#close"></use></svg></button></div>
+    <ol class="template-list" id="template-list"></ol>
+  </dialog>
+  <dialog id="replace-dialog" aria-labelledby="replace-heading">
+    <div class="dialog-heading"><h2 id="replace-heading"></h2><button class="icon-button" data-close aria-label="Close confirmation"><svg><use href="/icons.svg#close"></use></svg></button></div>
+    <p id="replace-description"></p>
+    <form method="dialog" class="dialog-actions"><button class="button secondary" value="cancel" autofocus>Cancel</button><button class="button primary" id="replace-confirm" value="confirm">Continue</button></form>
+  </dialog>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

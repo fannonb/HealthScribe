@@ -1,0 +1,21 @@
+# Secrets. Keep API keys in .env locally and in Vercel's environment variables, never in the repo.
+.env
+.env.*
+!.env.example
+*.txt
+
+# Patient documents. Sample notes and downloaded evaluations or transcripts can contain
+# protected health information and must never be committed.
+*.docx
+*.doc
+*.pdf
+dshs-psychiatric-evaluation*.md
+session-transcript*
+~$*
+
+# Local tooling
+node_modules/
+.superdesign/
+.claude/
+.vercel/
+*.log
