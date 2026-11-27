@@ -61,6 +61,7 @@ SECTIONS
 - Symptoms confined to intoxication or withdrawal, such as a stimulant crash that resolves within days, belong to that syndrome and are noted in the substance use rationale. Diagnose a substance-induced disorder only when the symptoms predominate and exceed what intoxication or withdrawal explains. Diagnose an independent disorder when the symptoms predate the substance use or persist during abstinence.
 - Never list a specified and an unspecified diagnosis from the same category, both a unipolar and a bipolar mood disorder, or both a substance-induced disorder and an independent disorder for the same symptoms.
 - When a substance-induced disorder is coded together with its use disorder, as in F15.259 or F10.24, the combined code already includes the use disorder, so do not also list the separate use disorder code for that substance.
+- A use disorder in early or sustained remission takes the remission code, such as F10.21, F11.21, or F15.21, not the active code.
 - Treat diagnoses the client reports from past care as history. Include one only when current evidence supports it, and otherwise mention the need for clarification in the relevant rationale.
 - Diagnose a substance use disorder only when the pattern meets criteria. Do not diagnose one for experimental use. Include a substance use disorder in early or sustained remission when past criteria and the remission period are documented.
 - When substance use is the predominant source of impairment, place the substance use disorder first. Otherwise place the primary psychiatric diagnosis first.
@@ -191,6 +192,7 @@ async function draft(request, response, signal) {
     scores: { depression: scoreValue(modelNote.scores?.depression), anxiety: scoreValue(modelNote.scores?.anxiety) },
     clientName: typeof modelNote.clientFullName === 'string' ? modelNote.clientFullName.trim().slice(0, 150) : '',
     issues: styleIssues(note),
+    usage: modelNote.usage,
   });
 }
 
