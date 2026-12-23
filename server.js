@@ -4,7 +4,9 @@ import { pathToFileURL } from 'node:url';
 import { mediaTools, processRecording, wave, youtubeUrl } from './lib/audio.js';
 import { createDocx } from './lib/docx.js';
 import { RequestError, readJson, sendJson } from './lib/http.js';
-import { noteModel, structuredResponse, transcribe, transcriptionModel, transcribeWithSpeakers } from './lib/openai.js';
+import { noteModel, transcribe, transcriptionModel, transcribeWithSpeakers } from './lib/openai.js';
+import { structuredResponse } from './lib/structured.js';
+import { claudeEffort, claudeNoteModel } from './lib/claude.js';
 import { audioSpeakerModeAvailable, diarizationModel, labeledTranscript, suggestSpeakerRoles } from './lib/speakers.js';
 import { evaluationRows, noteFrom, noteSchema, scoreValue, styleIssues, tidySymptoms, transcriptRows } from './public/evaluation.js';
 
@@ -28,6 +30,7 @@ const onVercel = Boolean(process.env.VERCEL);
 const speakerLimitMinutes = onVercel ? Number(process.env.SPEAKER_LIMIT_MINUTES || 12) : 120;
 const maxSpeakerUpload = 4_300_000;
 let key = process.env.OPENAI_API_KEY?.trim() || '';
+let anthropicKey = process.env.ANTHROPIC_API_KEY?.trim() || '';
 let recordingInProgress = false;
 const tools = mediaTools();
 const instructions = `You are an experienced, board-certified psychiatrist with advanced training in diagnostic assessment and disability evaluation. You are drafting a DSHS psychiatric evaluation for a social services benefits application from a recorded clinical interview. The evaluating clinician reviews and signs the final document.
@@ -81,9 +84,13 @@ function value(data, name, max) {
   return input.trim();
 }
 
-function authorized(request) {
+function authorized(request, provider = 'openai') {
   if (request.headers['x-scribe-authorized'] !== 'yes') {
     throw new RequestError(400, 'Confirm permission to process this session first.');
+  }
+  if (provider === 'anthropic') {
+    if (!anthropicKey) throw new RequestError(400, 'Add an Anthropic API key in Settings first. Evaluation drafting uses Claude.');
+    return anthropicKey;
   }
   if (!key) throw new RequestError(400, 'Add an OpenAI API key in Settings first.');
   return key;
@@ -148,7 +155,7 @@ function sendWord(response, filename, rows) {
 }
 
 async function draft(request, response, signal) {
-  const apiKey = authorized(request);
+  const apiKey = authorized(request, 'anthropic');
   const data = await readJson(request, 2_000_000);
   const transcript = value(data, 'transcript', 250_000);
   const clinicianNotes = value(data, 'clinician notes', 12_000);
@@ -282,19 +289,32 @@ export async function handler(request, response) {
       return response.end(data);
     }
     if (request.method === 'GET' && pathname === '/api/status') {
-      return sendJson(response, 200, { keyConfigured: Boolean(key), transcriptionModel, noteModel, hosted: onVercel,
+      return sendJson(response, 200, { keyConfigured: Boolean(key), anthropicKeyConfigured: Boolean(anthropicKey),
+        transcriptionModel, noteModel, claudeNoteModel, claudeEffort, hosted: onVercel,
         audioSpeakerMode: audioSpeakerModeAvailable(), speakerSuggestions: true, speakerLimitMinutes, tools: await tools });
     }
     if (request.method !== 'POST') throw new RequestError(404, 'Page not found.');
     if (request.headers['x-health-scribe'] !== '1') throw new RequestError(403, 'Open the Health Scribe workspace to continue.');
     if (pathname === '/api/key') {
       if (onVercel) {
-        throw new RequestError(400, 'On Vercel, add OPENAI_API_KEY under Project Settings, Environment Variables, then redeploy.');
+        throw new RequestError(400, 'On Vercel, add OPENAI_API_KEY and ANTHROPIC_API_KEY under Project Settings, Environment Variables, then redeploy.');
       }
-      const submitted = value(await readJson(request, 4000), 'key', 500);
-      if (!/^sk-[A-Za-z0-9_-]{12,}$/.test(submitted)) throw new RequestError(400, 'Enter a valid-looking OpenAI API key.');
-      key = submitted;
-      return sendJson(response, 200, { keyConfigured: true });
+      const data = await readJson(request, 4000);
+      let updated = false;
+      if ('openaiKey' in data || 'key' in data) {
+        const submitted = value(data, 'openaiKey' in data ? 'openaiKey' : 'key', 500);
+        if (!/^sk-[A-Za-z0-9_-]{12,}$/.test(submitted)) throw new RequestError(400, 'Enter a valid-looking OpenAI API key.');
+        key = submitted;
+        updated = true;
+      }
+      if ('anthropicKey' in data) {
+        const submitted = value(data, 'anthropicKey', 500);
+        if (!/^sk-[A-Za-z0-9_-]{12,}$/.test(submitted)) throw new RequestError(400, 'Enter a valid-looking Anthropic API key.');
+        anthropicKey = submitted;
+        updated = true;
+      }
+      if (!updated) throw new RequestError(400, 'Enter at least one API key.');
+      return sendJson(response, 200, { keyConfigured: Boolean(key), anthropicKeyConfigured: Boolean(anthropicKey) });
     }
     if (pathname === '/api/live') {
       const apiKey = authorized(request);

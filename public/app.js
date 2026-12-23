@@ -35,7 +35,7 @@ const modes = {
 };
 const state = {
   mode: 'live', output: 'transcript', file: null, live: null, sourceJob: null, draftJob: null,
-  captureState: '', failedAudio: 0, configured: false, note: null, revision: 0, draftedRevision: 0,
+  captureState: '', failedAudio: 0, configured: false, draftConfigured: false, note: null, revision: 0, draftedRevision: 0,
   audioSpeakerMode: false, serverAudio: true, hosted: false, speakerLimitMinutes: 120, recordedSeconds: 0,
   speakerSuggestions: false, recordingBlob: null, suggestionJob: null, speakerLabels: false,
 };
@@ -293,6 +293,7 @@ async function appStatus() {
   try {
     const info = await (await request('/api/status')).json();
     state.configured = info.keyConfigured;
+    state.draftConfigured = info.anthropicKeyConfigured === true;
     state.serverAudio = info.tools.recordings;
     state.hosted = info.hosted === true;
     state.speakerLimitMinutes = info.speakerLimitMinutes ?? 120;
@@ -300,17 +301,23 @@ async function appStatus() {
     byId('tab-youtube').hidden = !info.tools.youtube;
     if (state.hosted) {
       byId('api-key').disabled = true;
+      byId('anthropic-api-key').disabled = true;
       byId('api-key').placeholder = 'Set in Vercel';
+      byId('anthropic-api-key').placeholder = 'Set in Vercel';
       byId('key-form').querySelector('button[type=submit]').hidden = true;
-      byId('key-form').querySelector('p').textContent = state.configured
-        ? 'The key comes from the OPENAI_API_KEY environment variable in Vercel.'
-        : 'Add OPENAI_API_KEY under Project Settings, Environment Variables in Vercel, then redeploy.';
+      byId('key-help').textContent = (state.configured && state.draftConfigured)
+        ? 'The keys come from the OPENAI_API_KEY and ANTHROPIC_API_KEY environment variables in Vercel.'
+        : 'Add OPENAI_API_KEY and ANTHROPIC_API_KEY under Project Settings, Environment Variables in Vercel, then redeploy.';
     }
     state.speakerSuggestions = info.speakerSuggestions === true;
-    byId('connection-text').textContent = state.configured ? 'OpenAI key configured' : 'Connect OpenAI';
-    byId('connection').classList.toggle('connected', state.configured);
+    byId('connection-text').textContent = (state.configured && state.draftConfigured)
+      ? 'OpenAI + Claude keys configured'
+      : state.configured ? 'Connect Claude for drafting'
+      : state.draftConfigured ? 'Connect OpenAI for audio' : 'Connect API keys';
+    byId('connection').classList.toggle('connected', state.configured && state.draftConfigured);
     byId('settings-tools').textContent = [
-      `Draft model ${info.noteModel}`,
+      `Draft model ${info.claudeNoteModel ?? 'Claude'} (${info.claudeEffort ?? 'low'} effort)`,
+      `Speaker suggestions ${info.noteModel}`,
       info.tools.recordings ? 'FFmpeg available' : 'Uploads converted in the browser',
       info.tools.youtube ? 'YouTube importer available' : 'YouTube import unavailable',
     ].join(' · ');
@@ -327,15 +334,18 @@ function openSettings() {
   if (!settings.open) settings.showModal();
 }
 
-function requirePermission(area) {
+function requirePermission(area, provider = 'openai') {
   if (!consent.checked) {
     status(area, 'Confirm permission under Capture the session to continue.', true);
     consent.focus();
     return false;
   }
-  if (!state.configured) {
+  const configured = provider === 'anthropic' ? state.draftConfigured : state.configured;
+  if (!configured) {
     openSettings();
-    status('key-status', state.hosted ? 'This server has no OpenAI key yet.' : 'Enter your OpenAI API key to continue.');
+    status('key-status', provider === 'anthropic'
+      ? (state.hosted ? 'This server has no Anthropic key yet.' : 'Enter your Anthropic API key to continue.')
+      : (state.hosted ? 'This server has no OpenAI key yet.' : 'Enter your OpenAI API key to continue.'));
     return false;
   }
   return true;
@@ -661,7 +671,7 @@ function renderEvaluation() {
 }
 
 async function generate() {
-  if (generateButton.disabled || !requirePermission('review-status')) return;
+  if (generateButton.disabled || !requirePermission('review-status', 'anthropic')) return;
   if (state.note && !(await confirmAction('Regenerate the evaluation?', 'A new draft will replace the current evaluation and any edits you made.', 'Regenerate'))) return;
   const controller = new AbortController();
   state.draftJob = controller;
@@ -747,14 +757,22 @@ byId('open-template').addEventListener('click', () => { closeMenu(); byId('templ
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => button.closest('dialog').close());
 byId('key-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const field = byId('api-key');
+  const openaiField = byId('api-key');
+  const anthropicField = byId('anthropic-api-key');
+  const data = {};
+  if (openaiField.value.trim()) data.openaiKey = openaiField.value.trim();
+  if (anthropicField.value.trim()) data.anthropicKey = anthropicField.value.trim();
+  if (!Object.keys(data).length) {
+    status('key-status', 'Enter at least one API key.', true);
+    return;
+  }
   const button = event.currentTarget.querySelector('button[type="submit"]');
   button.disabled = true;
   try {
-    await request('/api/key', { data: { key: field.value.trim() } });
-    field.value = '';
-    state.configured = true;
-    status('key-status', 'Key saved for this server session.');
+    await request('/api/key', { data });
+    openaiField.value = '';
+    anthropicField.value = '';
+    status('key-status', 'Keys saved for this server session.');
     await appStatus();
   } catch (error) {
     status('key-status', error.message, true);
@@ -762,7 +780,10 @@ byId('key-form').addEventListener('submit', async event => {
     button.disabled = false;
   }
 });
-settings.addEventListener('close', () => { byId('api-key').value = ''; });
+settings.addEventListener('close', () => {
+  byId('api-key').value = '';
+  byId('anthropic-api-key').value = '';
+});
 byId('file-input').addEventListener('change', event => selectFile(event.target.files[0] ?? null));
 const dropzone = byId('dropzone');
 dropzone.addEventListener('dragover', event => {

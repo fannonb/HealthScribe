@@ -148,13 +148,15 @@
     </main>
   </div>
   <dialog id="settings-dialog" aria-labelledby="settings-heading">
-    <div class="dialog-heading"><h2 id="settings-heading">OpenAI settings</h2><button class="icon-button" data-close aria-label="Close settings"><svg><use href="/icons.svg#close"></use></svg></button></div>
+    <div class="dialog-heading"><h2 id="settings-heading">API settings</h2><button class="icon-button" data-close aria-label="Close settings"><svg><use href="/icons.svg#close"></use></svg></button></div>
     <form id="key-form">
-      <label for="api-key">OpenAI API key</label>
-      <input id="api-key" type="password" placeholder="sk-…" autocomplete="off" required maxlength="500">
-      <p>The key is held by the local server until it stops. You can also configure it in the app’s .env file.</p>
-      <p>Audio and draft requests go to OpenAI. Use synthetic or de-identified content until your organization has approved the setup for patient recordings.</p>
-      <p>Draft generation is billed separately from transcription.</p>
+      <label for="api-key">OpenAI API key (audio transcription &amp; speaker suggestions)</label>
+      <input id="api-key" type="password" placeholder="sk-…" autocomplete="off" maxlength="500">
+      <label for="anthropic-api-key">Anthropic API key (evaluation drafting with Claude)</label>
+      <input id="anthropic-api-key" type="password" placeholder="sk-ant-…" autocomplete="off" maxlength="500">
+      <p id="key-help">Keys are held by the local server until it stops. You can also configure them in the app’s .env file.</p>
+      <p>Audio goes to OpenAI; evaluation drafts go to Anthropic Claude. Use synthetic or de-identified content until your organization has approved both data flows for patient recordings.</p>
+      <p>Transcription, drafting, and speaker suggestions are billed separately by their providers.</p>
       <div class="dialog-meta" id="settings-tools"></div>
       <p id="key-status" role="status" hidden></p>
       <button class="button primary" type="submit">Save key</button>
